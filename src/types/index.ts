@@ -2,6 +2,8 @@ export type Sensitivity = 'conservative' | 'balanced' | 'aggressive';
 
 export type CorrectionMode = 'automatic' | 'click' | 'both';
 
+export type AiProvider = 'auto' | 'nvidia' | 'groq';
+
 export interface ExtensionSettings {
   extensionEnabled: boolean;
   autoCorrectEnabled: boolean;
@@ -10,9 +12,10 @@ export interface ExtensionSettings {
   sensitivity: Sensitivity;
   debounceMs: number;
   language: string;
+  provider: AiProvider;
   model: string;
   excludedSites: string[];
-  /** Local proxy backend URL (GROQ_API_KEY lives server-side, never in the extension). */
+  /** Local proxy backend URL (API keys live server-side, never in the extension). */
   backendUrl: string;
   /** True when the user manually switched AI off — blocks proxy auto-enable. */
   aiUserDisabled: boolean;
@@ -37,11 +40,19 @@ export interface StoredData extends ExtensionSettings {
   stats: ExtensionStats;
 }
 
-export const DEFAULT_MODEL = 'openai/gpt-oss-20b';
+export const DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+
+export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
 
 export const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8787';
 
-export const SUPPORTED_MODELS: string[] = [
+export const NVIDIA_MODELS: string[] = [
+  'nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'qwen/qwen4-35b-a3b',
+];
+
+export const GROQ_MODELS: string[] = [
   'openai/gpt-oss-20b',
   'openai/gpt-oss-120b',
   'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -49,6 +60,8 @@ export const SUPPORTED_MODELS: string[] = [
   'qwen/qwen3-32b',
   'moonshotai/kimi-k2-instruct-0905'
 ];
+
+export const SUPPORTED_MODELS: string[] = [...NVIDIA_MODELS, ...GROQ_MODELS];
 
 /** Models decommissioned by Groq — auto-migrated to DEFAULT_MODEL on load. */
 export const RETIRED_MODELS: string[] = [
@@ -66,6 +79,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   sensitivity: 'balanced',
   debounceMs: 900,
   language: 'en',
+  provider: 'auto',
   model: DEFAULT_MODEL,
   excludedSites: ['github.com', 'stackoverflow.com'],
   backendUrl: DEFAULT_BACKEND_URL,

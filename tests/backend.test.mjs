@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseEnvText, validateCorrectBody, buildGroqPayload } from '../backend/lib.mjs';
+import {
+  parseEnvText,
+  validateCorrectBody,
+  buildGroqPayload,
+  sanitizeModelOutput,
+  resolveProvider,
+} from '../backend/lib.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,6 +48,46 @@ describe('backend request validation', () => {
     const p = buildGroqPayload('helo', 'm', 'SYS');
     assert.equal(p.messages[0].role, 'system');
     assert.equal(p.messages[1].content, 'helo');
+    assert.equal(p.chat_template_kwargs, undefined);
+  });
+  it('disables thinking for NVIDIA nemotron/qwen models', () => {
+    const p = buildGroqPayload('helo', 'nvidia/nemotron-3-ultra-550b-a55b', 'SYS', 'nvidia');
+    assert.deepEqual(p.chat_template_kwargs, { enable_thinking: false });
+  });
+  it('sanitizeModelOutput strips think blocks, code fences, and labels while keeping internal newlines', () => {
+    assert.equal(sanitizeModelOutput('<think>analyzing...</think>\nCorrected text: hello world'), 'hello world');
+    assert.equal(sanitizeModelOutput('```text\nhello world\n```'), 'hello world');
+    assert.equal(sanitizeModelOutput('Output: line 1\nline 2  '), 'line 1\nline 2');
+    assert.equal(
+      sanitizeModelOutput('note:\n```sql\nSELECT * FROM users;\n```\ndone'),
+      'note:\n```sql\nSELECT * FROM users;\n```\ndone'
+    );
+  });
+});
+
+describe('backend provider resolution', () => {
+  it('prefers NVIDIA when NVIDIA_API_KEY is set', () => {
+    const cfg = resolveProvider({ NVIDIA_API_KEY: 'nvapi-test123' }, 'auto');
+    assert.equal(cfg.provider, 'nvidia');
+    assert.equal(cfg.endpoint, 'https://integrate.api.nvidia.com/v1/chat/completions');
+    assert.equal(cfg.hasNvidia, true);
+    assert.equal(cfg.hasGroq, false);
+  });
+  it('falls back to Groq when only GROQ_API_KEY is set', () => {
+    const cfg = resolveProvider({ GROQ_API_KEY: 'gsk_test123' }, 'auto');
+    assert.equal(cfg.provider, 'groq');
+    assert.equal(cfg.endpoint, 'https://api.groq.com/openai/v1/chat/completions');
+  });
+  it('honors explicit provider request when keyed', () => {
+    const cfg = resolveProvider(
+      { NVIDIA_API_KEY: 'nvapi-test', GROQ_API_KEY: 'gsk_test' },
+      'groq'
+    );
+    assert.equal(cfg.provider, 'groq');
+  });
+  it('returns null provider when no keys are set', () => {
+    const cfg = resolveProvider({}, 'auto');
+    assert.equal(cfg.provider, null);
   });
 });
 
@@ -73,8 +119,8 @@ describe('dist contains no secrets', () => {
     };
     walk(dist);
     assert.ok(files.length > 0, 'dist/ should not be empty — run npm run build first');
-    // Real keys are long; the "gsk_..." UI placeholder must NOT match.
-    const keyRe = /gsk_[A-Za-z0-9]{10,}/;
+    // Real keys are long; UI placeholders like "gsk_..." / "nvapi-..." must NOT match.
+    const keyRe = /(gsk_[A-Za-z0-9]{10,}|nvapi-[A-Za-z0-9_-]{10,})/;
     for (const f of files) {
       if (!/\.(js|html|json|css|mjs)$/.test(f)) continue;
       const content = readFileSync(f, 'utf8');

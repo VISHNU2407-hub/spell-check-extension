@@ -1,6 +1,21 @@
 import { getSettings, setSettings, getApiKey, setApiKey, getStats, resetStats } from '../utils/storage.js';
-import { SUPPORTED_MODELS } from '../types/index.js';
+import {
+  DEFAULT_GROQ_MODEL,
+  DEFAULT_MODEL,
+  GROQ_MODELS,
+  NVIDIA_MODELS,
+  SUPPORTED_MODELS,
+  type AiProvider,
+} from '../types/index.js';
 import { clamp } from '../utils/helpers.js';
+
+function modelsForProvider(provider: AiProvider, key: string): string[] {
+  if (provider === 'nvidia') return NVIDIA_MODELS;
+  if (provider === 'groq') return GROQ_MODELS;
+  if (key.trim().startsWith('gsk_')) return GROQ_MODELS;
+  if (key.trim().startsWith('nvapi-')) return NVIDIA_MODELS;
+  return SUPPORTED_MODELS;
+}
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -28,6 +43,7 @@ async function refresh(): Promise<void> {
   ( $('sensitivity') as HTMLSelectElement ).value = s.sensitivity;
   ( $('language') as HTMLSelectElement ).value = s.language;
   ( $('debounceMs') as HTMLInputElement ).value = String(s.debounceMs);
+  ( $('provider') as HTMLSelectElement ).value = s.provider ?? 'auto';
   ( $('apiKey') as HTMLInputElement ).value = key;
   ( $('backendUrl') as HTMLInputElement ).value = s.backendUrl;
   ( $('excludedSites') as HTMLTextAreaElement ).value = (s.excludedSites ?? []).join('\n');
@@ -37,7 +53,8 @@ async function refresh(): Promise<void> {
 
   const modelSel = $('model') as HTMLSelectElement;
   modelSel.innerHTML = '';
-  for (const m of Array.from(new Set([...SUPPORTED_MODELS, s.model]))) {
+  const list = modelsForProvider(s.provider ?? 'auto', key);
+  for (const m of Array.from(new Set([...list, s.model]))) {
     const opt = document.createElement('option');
     opt.value = m;
     opt.textContent = m;
@@ -113,6 +130,16 @@ document.addEventListener('DOMContentLoaded', () => {
   $('sensitivity').addEventListener('change', (e) => {
     void setSettings({ sensitivity: (e.target as HTMLSelectElement).value as never }).then(flashSaved);
   });
+  $('provider').addEventListener('change', (e) => {
+    const provider = (e.target as HTMLSelectElement).value as AiProvider;
+    const patch: { provider: AiProvider; model?: string } = { provider };
+    if (provider === 'nvidia') patch.model = DEFAULT_MODEL;
+    else if (provider === 'groq') patch.model = DEFAULT_GROQ_MODEL;
+    void setSettings(patch).then(() => {
+      flashSaved();
+      void refresh();
+    });
+  });
   $('model').addEventListener('change', (e) => {
     void setSettings({ model: (e.target as HTMLSelectElement).value }).then(flashSaved);
   });
@@ -140,9 +167,12 @@ document.addEventListener('DOMContentLoaded', () => {
         ok: boolean;
         error?: string;
         via?: string;
+        provider?: string;
       };
       setStatus(
-        res?.ok ? `Connected ✓ via ${res.via ?? 'unknown'}` : `Failed: ${res?.error ?? 'unknown'}`,
+        res?.ok
+          ? `Connected ✓ (${(res.provider ?? 'ai').toUpperCase()} via ${res.via ?? 'unknown'})`
+          : `Failed: ${res?.error ?? 'unknown'}`,
         res?.ok ? 'ok' : 'err'
       );
       void refreshProxyStatus();

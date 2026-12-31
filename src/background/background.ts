@@ -1,6 +1,13 @@
-import { groqCorrect } from '../correction/ai-correction.js';
+import { aiCorrect, detectProvider } from '../correction/ai-correction.js';
 import { getApiKey, getSettings, incrementStats, setSettings } from '../utils/storage.js';
-import { SUPPORTED_MODELS, DEFAULT_BACKEND_URL } from '../types/index.js';
+import {
+  DEFAULT_BACKEND_URL,
+  DEFAULT_GROQ_MODEL,
+  DEFAULT_MODEL,
+  GROQ_MODELS,
+  NVIDIA_MODELS,
+  type AiProvider,
+} from '../types/index.js';
 
 // Simple in-memory cache for AI results (service worker lifetime).
 const cache = new Map<string, string>();
@@ -8,7 +15,15 @@ const cache = new Map<string, string>();
 // Last known proxy state (refreshed on startup + opportunistically).
 let proxyUp: boolean | null = null;
 let proxyHasKey = false;
+let proxyProvider: 'nvidia' | 'groq' | null = null;
 let lastProxyCheck = 0;
+
+function pickModelForProvider(model: string, provider: 'nvidia' | 'groq'): string {
+  if (provider === 'nvidia') {
+    return GROQ_MODELS.includes(model) ? DEFAULT_MODEL : model || DEFAULT_MODEL;
+  }
+  return NVIDIA_MODELS.includes(model) ? DEFAULT_GROQ_MODEL : model || DEFAULT_GROQ_MODEL;
+}
 
 function normalizeBackendUrl(raw: string | undefined): string {
   const fallback = DEFAULT_BACKEND_URL;
@@ -29,12 +44,22 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Pro
 /** Check whether the local proxy backend is reachable and keyed. */
 export async function checkProxyHealth(
   backendUrl: string
-): Promise<{ up: boolean; hasKey: boolean; model?: string }> {
+): Promise<{ up: boolean; hasKey: boolean; provider?: 'nvidia' | 'groq' | null; model?: string }> {
   try {
     const res = await fetchWithTimeout(`${normalizeBackendUrl(backendUrl)}/api/health`, {}, 4000);
     if (!res.ok) return { up: false, hasKey: false };
-    const data = (await res.json()) as { ok?: boolean; hasKey?: boolean; model?: string };
-    return { up: data?.ok === true, hasKey: data?.hasKey === true, model: data?.model };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      hasKey?: boolean;
+      provider?: 'nvidia' | 'groq' | null;
+      model?: string;
+    };
+    return {
+      up: data?.ok === true,
+      hasKey: data?.hasKey === true,
+      provider: data?.provider ?? null,
+      model: data?.model,
+    };
   } catch {
     return { up: false, hasKey: false };
   }
@@ -44,15 +69,16 @@ export async function checkProxyHealth(
 async function proxyCorrect(
   backendUrl: string,
   text: string,
-  model: string
-): Promise<{ ok: boolean; corrected?: string; error?: string }> {
+  model: string,
+  provider: AiProvider = 'auto'
+): Promise<{ ok: boolean; corrected?: string; error?: string; provider?: string }> {
   try {
     const res = await fetchWithTimeout(
       `${normalizeBackendUrl(backendUrl)}/api/correct`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, model }),
+        body: JSON.stringify({ text, model, provider }),
       },
       20000
     );
@@ -60,9 +86,10 @@ async function proxyCorrect(
       ok?: boolean;
       corrected?: string;
       error?: string;
+      provider?: string;
     } | null;
     if (res.ok && data?.ok && typeof data.corrected === 'string') {
-      return { ok: true, corrected: data.corrected };
+      return { ok: true, corrected: data.corrected, provider: data.provider };
     }
     return { ok: false, error: data?.error ?? `Proxy error ${res.status}` };
   } catch {
@@ -81,9 +108,10 @@ async function autoConfigureAI(): Promise<void> {
     const health = await checkProxyHealth(settings.backendUrl);
     proxyUp = health.up;
     proxyHasKey = health.hasKey;
+    proxyProvider = health.provider ?? null;
     lastProxyCheck = Date.now();
     console.log(
-      `[AutoCorrect AI] startup: proxyUp=${health.up} proxyHasKey=${health.hasKey} aiEnabled=${settings.aiEnabled}`
+      `[AutoCorrect AI] startup: proxyUp=${health.up} proxyHasKey=${health.hasKey} provider=${health.provider ?? 'none'} aiEnabled=${settings.aiEnabled}`
     );
     if (health.up && health.hasKey && !settings.aiUserDisabled && !settings.aiEnabled) {
       await setSettings({ aiEnabled: true });
@@ -108,6 +136,16 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener(() => {
   /* reserved for future daily stat rollover */
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== 'correct-active-field') return;
+  void (async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id !== undefined) {
+      await chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_CORRECT' }).catch(() => undefined);
+    }
+  })();
 });
 
 type Msg =
@@ -136,18 +174,35 @@ chrome.runtime.onMessage.addListener((msg: Msg, _sender, sendResponse) => {
 
   if (msg.type === 'GET_AI_STATUS') {
     void (async () => {
-      const settings = await getSettings();
+      const [settings, key] = await Promise.all([getSettings(), getApiKey()]);
+      if (key) {
+        sendResponse({
+          ok: true,
+          aiEnabled: settings.aiEnabled,
+          via: 'direct',
+          provider: detectProvider(key, settings.provider),
+          proxyUp: false,
+          proxyHasKey: false,
+          backendUrl: normalizeBackendUrl(settings.backendUrl),
+        });
+        return;
+      }
       if (Date.now() - lastProxyCheck > 30_000) {
         const health = await checkProxyHealth(settings.backendUrl);
         proxyUp = health.up;
         proxyHasKey = health.hasKey;
+        proxyProvider = health.provider ?? null;
         lastProxyCheck = Date.now();
       }
-      const key = await getApiKey();
+      const activeProvider =
+        proxyUp && proxyHasKey
+          ? proxyProvider ?? (settings.provider === 'auto' ? 'nvidia' : settings.provider)
+          : null;
       sendResponse({
         ok: true,
         aiEnabled: settings.aiEnabled,
-        via: proxyUp && proxyHasKey ? 'proxy' : key ? 'direct' : 'none',
+        via: proxyUp && proxyHasKey ? 'proxy' : 'none',
+        provider: activeProvider,
         proxyUp: proxyUp === true,
         proxyHasKey,
         backendUrl: normalizeBackendUrl(settings.backendUrl),
@@ -159,42 +214,56 @@ chrome.runtime.onMessage.addListener((msg: Msg, _sender, sendResponse) => {
   if (msg.type === 'TEST_CONNECTION') {
     void (async () => {
       const [key, settings] = await Promise.all([getApiKey(), getSettings()]);
+      // Direct BYOK mode first — no backend terminal required.
+      if (key) {
+        const directProvider = detectProvider(key, settings.provider);
+        const directModel = pickModelForProvider(settings.model, directProvider);
+        const result = await aiCorrect('Ths is a tset.', {
+          apiKey: key,
+          provider: directProvider,
+          model: directModel,
+          timeoutMs: 20000,
+        });
+        if (result.ok) {
+          sendResponse({ ok: true, sample: result.corrected, via: 'direct', provider: directProvider });
+        } else {
+          sendResponse({ ok: false, error: result.error, via: 'direct', provider: directProvider });
+        }
+        return;
+      }
       const backendUrl = normalizeBackendUrl(settings.backendUrl);
-      // Preferred route: local proxy (no key needed in the extension).
+      // Optional route when no key is saved in the extension: local proxy.
       const health = await checkProxyHealth(backendUrl);
       proxyUp = health.up;
       proxyHasKey = health.hasKey;
+      proxyProvider = health.provider ?? null;
       lastProxyCheck = Date.now();
       if (health.up && health.hasKey) {
-        const result = await proxyCorrect(backendUrl, 'Ths is a tset.', settings.model);
+        const targetProvider = health.provider ?? (settings.provider === 'groq' ? 'groq' : 'nvidia');
+        const model = pickModelForProvider(settings.model, targetProvider);
+        const result = await proxyCorrect(backendUrl, 'Ths is a tset.', model, settings.provider);
         if (result.ok) {
           if (!settings.aiUserDisabled && !settings.aiEnabled) {
             await setSettings({ aiEnabled: true });
           }
-          sendResponse({ ok: true, sample: result.corrected, via: 'proxy' });
+          sendResponse({
+            ok: true,
+            sample: result.corrected,
+            via: 'proxy',
+            provider: result.provider ?? targetProvider,
+          });
           return;
         }
-        sendResponse({ ok: false, error: `Proxy: ${result.error}`, via: 'proxy' });
+        sendResponse({ ok: false, error: `Proxy: ${result.error}`, via: 'proxy', provider: targetProvider });
         return;
       }
-      // Fallback route: direct Groq key pasted in the popup (optional).
-      if (!key) {
-        sendResponse({
-          ok: false,
-          error: health.up
-            ? 'Proxy has no GROQ_API_KEY — set it in .env and restart the backend'
-            : `Proxy unreachable at ${backendUrl} — start it with: npm run backend`,
-          via: 'none',
-        });
-        return;
-      }
-      const result = await groqCorrect('Ths is a tset.', {
-        apiKey: key,
-        model: SUPPORTED_MODELS.includes(settings.model) ? settings.model : settings.model,
-        timeoutMs: 20000,
+      sendResponse({
+        ok: false,
+        error: health.up
+          ? 'Proxy has no NVIDIA_API_KEY or GROQ_API_KEY — set one in .env and restart the backend'
+          : 'No API key saved — paste your NVIDIA or Groq API key above.',
+        via: 'none',
       });
-      if (result.ok) sendResponse({ ok: true, sample: result.corrected, via: 'direct' });
-      else sendResponse({ ok: false, error: result.error, via: 'direct' });
     })();
     return true; // async response
   }
@@ -216,47 +285,55 @@ chrome.runtime.onMessage.addListener((msg: Msg, _sender, sendResponse) => {
         return;
       }
       const backendUrl = normalizeBackendUrl(settings.backendUrl);
-      const cacheKey = `${settings.model}::${text}`;
+      const cacheKey = `${settings.provider}::${settings.model}::${text}`;
       const hit = cache.get(cacheKey);
       if (hit !== undefined) {
         sendResponse({ ok: true, corrected: hit });
         return;
       }
-      // Route 1 (preferred): local proxy — extension never sees the API key.
+      // Route 1 (BYOK direct): user's saved API key — works with NO backend.
+      if (key) {
+        const directProvider = detectProvider(key, settings.provider);
+        const directModel = pickModelForProvider(settings.model, directProvider);
+        const result = await aiCorrect(text, {
+          apiKey: key,
+          provider: directProvider,
+          model: directModel,
+        });
+        if (result.ok && typeof result.corrected === 'string') {
+          cachePut(cacheKey, result.corrected);
+          console.log(`[AutoCorrect AI] AI_CORRECT via direct (${directProvider}): textLen=${text.length}`);
+          sendResponse({ ok: true, corrected: result.corrected });
+        } else {
+          console.log(`[AutoCorrect AI] AI_CORRECT direct failed: ${result.error ?? 'unknown'}`);
+          sendResponse({ ok: false, error: result.error ?? 'AI failed' });
+        }
+        return;
+      }
+      // Route 2 (optional local proxy): used only when no key is pasted in popup.
       if (proxyUp !== false) {
-        const result = await proxyCorrect(backendUrl, text, settings.model);
+        const proxyTarget = proxyProvider ?? (settings.provider === 'groq' ? 'groq' : 'nvidia');
+        const proxyModel = pickModelForProvider(settings.model, proxyTarget);
+        const result = await proxyCorrect(backendUrl, text, proxyModel, settings.provider);
         if (result.ok && typeof result.corrected === 'string') {
           proxyUp = true;
+          if (result.provider === 'nvidia' || result.provider === 'groq') {
+            proxyProvider = result.provider;
+          }
           cachePut(cacheKey, result.corrected);
           console.log(
-            `[AutoCorrect AI] AI_CORRECT via proxy: textLen=${text.length} outLen=${result.corrected.length}`
+            `[AutoCorrect AI] AI_CORRECT via proxy (${proxyProvider ?? proxyTarget}): textLen=${text.length} outLen=${result.corrected.length}`
           );
           sendResponse({ ok: true, corrected: result.corrected });
           return;
         }
         console.log(`[AutoCorrect AI] AI_CORRECT proxy failed: ${result.error ?? 'unknown'}`);
         proxyUp = result.error === 'Proxy unreachable' ? false : proxyUp;
-        // If proxy responded but failed AND no direct key exists, surface it.
-        if (!key) {
-          sendResponse({ ok: false, error: result.error ?? 'AI failed' });
-          return;
-        }
-      }
-      // Route 2 (fallback): direct key stored in the extension (optional).
-      if (!key) {
-        console.log('[AutoCorrect AI] AI_CORRECT: no AI route available');
-        sendResponse({ ok: false, error: 'No AI route available' });
+        sendResponse({ ok: false, error: result.error ?? 'AI failed' });
         return;
       }
-      const result = await groqCorrect(text, { apiKey: key, model: settings.model });
-      if (result.ok && typeof result.corrected === 'string') {
-        cachePut(cacheKey, result.corrected);
-        console.log(`[AutoCorrect AI] AI_CORRECT via direct: textLen=${text.length}`);
-        sendResponse({ ok: true, corrected: result.corrected });
-      } else {
-        console.log(`[AutoCorrect AI] AI_CORRECT direct failed: ${result.error ?? 'unknown'}`);
-        sendResponse({ ok: false, error: result.error ?? 'AI failed' });
-      }
+      console.log('[AutoCorrect AI] AI_CORRECT: no AI route available');
+      sendResponse({ ok: false, error: 'Paste your API key in the extension popup.' });
     })();
     return true;
   }

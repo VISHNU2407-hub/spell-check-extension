@@ -1,5 +1,13 @@
 import { getSettings, setSettings, getApiKey, setApiKey, getStats } from '../utils/storage.js';
-import { SUPPORTED_MODELS } from '../types/index.js';
+import {
+  DEFAULT_GROQ_MODEL,
+  DEFAULT_MODEL,
+  GROQ_MODELS,
+  NVIDIA_MODELS,
+  SUPPORTED_MODELS,
+  type AiProvider,
+} from '../types/index.js';
+import { detectProvider } from '../correction/ai-correction.js';
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -11,9 +19,24 @@ interface AiStatus {
   ok: boolean;
   aiEnabled: boolean;
   via: 'proxy' | 'direct' | 'none';
+  provider?: 'nvidia' | 'groq' | null;
   proxyUp: boolean;
   proxyHasKey: boolean;
   backendUrl: string;
+}
+
+function modelsForProvider(provider: AiProvider, key: string): string[] {
+  if (provider === 'nvidia') return NVIDIA_MODELS;
+  if (provider === 'groq') return GROQ_MODELS;
+  if (key.trim().startsWith('gsk_')) return GROQ_MODELS;
+  if (key.trim().startsWith('nvapi-')) return NVIDIA_MODELS;
+  return SUPPORTED_MODELS;
+}
+
+function providerLabel(p: string | null | undefined): string {
+  if (p === 'nvidia') return 'NVIDIA';
+  if (p === 'groq') return 'Groq';
+  return 'AI';
 }
 
 async function getAiStatus(): Promise<AiStatus | null> {
@@ -38,6 +61,7 @@ async function refresh(): Promise<void> {
   ( $('showAiButton') as HTMLInputElement ).checked = settings.showAiButton !== false;
   ( $('correctionMode') as HTMLSelectElement ).value = settings.correctionMode;
   ( $('sensitivity') as HTMLSelectElement ).value = settings.sensitivity;
+  ( $('provider') as HTMLSelectElement ).value = settings.provider ?? 'auto';
   ( $('apiKey') as HTMLInputElement ).value = key;
   $('todayCount').textContent = String(stats.correctedToday);
   $('totalCount').textContent = String(stats.totalCorrections);
@@ -45,7 +69,8 @@ async function refresh(): Promise<void> {
 
   const modelSel = $('model') as HTMLSelectElement;
   modelSel.innerHTML = '';
-  const models = Array.from(new Set([...SUPPORTED_MODELS, settings.model]));
+  const list = modelsForProvider(settings.provider ?? 'auto', key);
+  const models = Array.from(new Set([...list, settings.model]));
   for (const m of models) {
     const opt = document.createElement('option');
     opt.value = m;
@@ -53,7 +78,8 @@ async function refresh(): Promise<void> {
     if (m === settings.model) opt.selected = true;
     modelSel.appendChild(opt);
   }
-  updateBadge(!!key && settings.aiEnabled);
+  const activeProv = aiStatus?.provider ?? (key ? detectProvider(key, settings.provider) : null);
+  updateBadge(!!key && settings.aiEnabled, activeProv);
   void updateProxyLine(aiStatus, settings.aiEnabled);
 }
 
@@ -64,26 +90,27 @@ async function updateProxyLine(aiStatus: AiStatus | null, aiEnabled: boolean): P
     el.className = 'status';
     return;
   }
+  const label = providerLabel(aiStatus.provider);
   if (aiStatus.via === 'proxy') {
-    el.textContent = `Local proxy connected (${aiStatus.backendUrl}) — AI auto-configured, no key needed.`;
+    el.textContent = `Local proxy connected (${label}, ${aiStatus.backendUrl}) — ready.`;
     el.className = 'status ok';
   } else if (aiStatus.via === 'direct') {
-    el.textContent = 'Using key saved in extension (direct Groq mode).';
+    el.textContent = `Using your API key (direct ${label} mode).`;
     el.className = 'status ok';
   } else if (aiEnabled) {
-    el.textContent = `AI on but no route: start the proxy (npm run backend) or save a key below.`;
+    el.textContent = `Paste your API key below or start the proxy (npm run backend).`;
     el.className = 'status err';
   } else {
-    el.textContent = `Proxy offline. Start it with: npm run backend`;
+    el.textContent = `Proxy offline. Paste your key below or run: npm run backend`;
     el.className = 'status';
   }
   // Badge reflects any working route.
-  updateBadge(aiEnabled && aiStatus.via !== 'none');
+  updateBadge(aiEnabled && aiStatus.via !== 'none', aiStatus.provider);
 }
 
-function updateBadge(connected: boolean): void {
+function updateBadge(connected: boolean, provider?: string | null): void {
   const badge = $('connBadge');
-  badge.textContent = connected ? 'Groq Ready' : 'Offline';
+  badge.textContent = connected ? `${providerLabel(provider)} Ready` : 'Offline';
   badge.classList.toggle('connected', connected);
   badge.classList.toggle('disconnected', !connected);
 }
@@ -108,8 +135,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Manual OFF opts out of proxy auto-enable; manual ON clears the opt-out.
     void setSettings({ aiEnabled: on, aiUserDisabled: !on }).then(() => void refresh());
     if (on) {
-      setStatus('AI enabled — eligible text will be sent to Groq.', 'ok');
+      setStatus('AI enabled — eligible text will be sent to your configured provider.', 'ok');
     }
+  });
+  $('provider').addEventListener('change', (e) => {
+    const provider = (e.target as HTMLSelectElement).value as AiProvider;
+    const patch: { provider: AiProvider; model?: string } = { provider };
+    if (provider === 'nvidia') patch.model = DEFAULT_MODEL;
+    else if (provider === 'groq') patch.model = DEFAULT_GROQ_MODEL;
+    void setSettings(patch).then(() => void refresh());
   });
   $('sensitivity').addEventListener('change', (e) => {
     void setSettings({ sensitivity: (e.target as HTMLSelectElement).value as 'conservative' | 'balanced' | 'aggressive' });
@@ -143,10 +177,14 @@ document.addEventListener('DOMContentLoaded', () => {
         error?: string;
         sample?: string;
         via?: string;
+        provider?: string;
       };
       if (res?.ok) {
-        setStatus(`Connected ✓ via ${res.via ?? 'unknown'} (sample: "${(res.sample ?? '').slice(0, 40)}")`, 'ok');
-        updateBadge(true);
+        setStatus(
+          `Connected ✓ (${providerLabel(res.provider)} via ${res.via ?? 'unknown'}) — "${(res.sample ?? '').slice(0, 40)}"`,
+          'ok'
+        );
+        updateBadge(true, res.provider);
       } else {
         setStatus(`Failed: ${res?.error ?? 'unknown error'}`, 'err');
         updateBadge(false);

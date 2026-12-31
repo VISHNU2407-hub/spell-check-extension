@@ -24,7 +24,12 @@
     "type": "module"
   },
   "permissions": ["storage", "alarms"],
-  "host_permissions": ["https://api.groq.com/*", "http://127.0.0.1:8787/*", "http://localhost:8787/*"],
+  "host_permissions": [
+    "https://integrate.api.nvidia.com/*",
+    "https://api.groq.com/*",
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
@@ -34,5 +39,14 @@
       "match_about_blank": false
     }
   ],
-  "web_accessible_resources": []
+  "web_accessible_resources": [],
+  "commands": {
+    "correct-active-field": {
+      "suggested_key": {
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
+      },
+      "description": "Correct spelling in the active text field"
+    }
+  }
 }

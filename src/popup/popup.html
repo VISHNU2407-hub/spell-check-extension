@@ -14,7 +14,7 @@
         <h1>AutoCorrect AI</h1>
         <p class="subtitle">Type freely. We fix spelling.</p>
       </div>
-      <span id="connBadge" class="badge disconnected" title="Groq connection status">Offline</span>
+      <span id="connBadge" class="badge disconnected" title="AI provider connection status">Offline</span>
     </header>
 
     <section class="rows">
@@ -27,7 +27,7 @@
         <input type="checkbox" id="autoCorrectEnabled" class="switch" />
       </label>
       <label class="row">
-        <span><strong>AI correction</strong><small>Sends eligible text to Groq</small></span>
+        <span><strong>AI correction</strong><small>Uses your API key or local proxy</small></span>
         <input type="checkbox" id="aiEnabled" class="switch" />
       </label>
       <label class="row">
@@ -36,13 +36,22 @@
       </label>
     </section>
 
-    <p id="privacyNote" class="privacy hidden">AI is off. When enabled, eligible typed text is sent to Groq for correction.</p>
+    <p id="privacyNote" class="privacy hidden">AI is off. When enabled, eligible typed text is sent to your selected provider (NVIDIA or Groq) for correction.</p>
 
     <section class="field">
       <p id="proxyStatus" class="status"></p>
-      <label for="apiKey">Groq API key <small class="opt">(optional if proxy runs)</small></label>
+      <label for="provider">AI provider</label>
+      <select id="provider">
+        <option value="auto">Auto-detect (by key or proxy)</option>
+        <option value="nvidia">NVIDIA (integrate.api.nvidia.com)</option>
+        <option value="groq">Groq (api.groq.com)</option>
+      </select>
+    </section>
+
+    <section class="field">
+      <label for="apiKey">Your API key <small class="opt">(optional if proxy runs)</small></label>
       <div class="keyrow">
-        <input type="password" id="apiKey" placeholder="gsk_..." autocomplete="off" spellcheck="false" />
+        <input type="password" id="apiKey" placeholder="nvapi-... or gsk_..." autocomplete="off" spellcheck="false" />
         <button id="toggleKey" title="Show/hide key">👁</button>
       </div>
       <div class="btnrow">

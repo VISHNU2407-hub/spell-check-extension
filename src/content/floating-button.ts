@@ -97,7 +97,7 @@ function ensureHost(): HTMLElement | null {
     iconSlot.innerHTML = SPARKLE_SVG;
     tip = document.createElement('span');
     tip.className = 'acai-tip';
-    tip.textContent = 'Correct with AI';
+    tip.textContent = 'Correct with AI (Ctrl+Enter)';
     btn.appendChild(iconSlot);
     // Keep focus in the field when the button is pressed (prevents blur /
     // form side effects) while still delivering the click.

@@ -89,6 +89,22 @@ export function isEditable(el: EventTarget | Element | null): el is EditableElem
   return false;
 }
 
+export function resolveEditableRoot(el: EventTarget | Element | null): EditableElement | null {
+  if (!el || !(el instanceof Element)) return null;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea') return el as EditableElement;
+  if ((el as HTMLElement).isContentEditable) {
+    // Walk up to the outermost contenteditable host so ProseMirror/Lexical
+    // child <p>/<span> re-renders never detach activeField.
+    let cur: HTMLElement = el as HTMLElement;
+    while (cur.parentElement && cur.parentElement.isContentEditable) {
+      cur = cur.parentElement;
+    }
+    return cur;
+  }
+  return null;
+}
+
 export function getFieldText(el: EditableElement): string {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
   return (el as HTMLElement).innerText ?? (el as HTMLElement).textContent ?? '';

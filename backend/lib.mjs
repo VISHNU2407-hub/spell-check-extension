@@ -74,9 +74,9 @@ export function validateCorrectBody(body) {
   return { ok: true };
 }
 
-/** Build the Groq request payload. The API key is only attached server-side. */
-export function buildGroqPayload(text, model, systemPrompt) {
-  return {
+/** Build the OpenAI-compatible chat completions request payload. The API key is only attached server-side. */
+export function buildGroqPayload(text, model, systemPrompt, provider = 'groq') {
+  const payload = {
     model,
     temperature: 0,
     max_tokens: 512,
@@ -84,5 +84,73 @@ export function buildGroqPayload(text, model, systemPrompt) {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: text },
     ],
+  };
+  if (provider === 'nvidia' && /nemotron|qwen/i.test(model)) {
+    payload.chat_template_kwargs = { enable_thinking: false };
+  }
+  return payload;
+}
+
+/**
+ * Safety-net parser for LLM output: strips <think> blocks, reasoning
+ * prefixes, wrapping markdown code fences, and common label prefixes like
+ * "Corrected text:", trimming only outer whitespace while preserving internal
+ * newlines.
+ */
+export function sanitizeModelOutput(raw) {
+  if (typeof raw !== 'string') return '';
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  // Drop any unclosed leading <think> block if a model truncated mid-thought.
+  text = text.replace(/^\s*<think>[\s\S]*$/i, '');
+  // Strip wrapping markdown code fence only if the entire response is fenced once.
+  const fence = text.trim().match(/^```(?:\w+)?\s*\r?\n([\s\S]*?)\r?\n```$/);
+  if (fence && !fence[1].includes('```')) text = fence[1];
+  // Remove leading label or reasoning prefixes.
+  text = text
+    .trim()
+    .replace(/^(?:corrected(?:\s+text)?|fixed(?:\s+text)?|output|result|final\s+answer|reasoning|thinking)\s*:\s*/i, '')
+    .trim();
+  return text;
+}
+
+export const PROVIDER_ENDPOINTS = {
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+};
+
+export const PROVIDER_DEFAULT_MODELS = {
+  nvidia: 'nvidia/nemotron-3-ultra-550b-a55b',
+  groq: 'openai/gpt-oss-20b',
+};
+
+/**
+ * Resolve which upstream AI provider to use from env vars and an optional
+ * requested provider ('nvidia' | 'groq' | 'auto').
+ */
+export function resolveProvider(env, requested = 'auto') {
+  const nvidiaKey = (env.NVIDIA_API_KEY ?? '').trim();
+  const groqKey = (env.GROQ_API_KEY ?? '').trim();
+  const hasNvidia = nvidiaKey.length > 0;
+  const hasGroq = groqKey.length > 0;
+
+  let chosen = null;
+  if (requested === 'nvidia' && hasNvidia) chosen = 'nvidia';
+  else if (requested === 'groq' && hasGroq) chosen = 'groq';
+  else if (hasNvidia) chosen = 'nvidia';
+  else if (hasGroq) chosen = 'groq';
+
+  if (!chosen) {
+    return { provider: null, endpoint: null, apiKey: '', defaultModel: PROVIDER_DEFAULT_MODELS.nvidia, hasNvidia, hasGroq };
+  }
+  const apiKey = chosen === 'nvidia' ? nvidiaKey : groqKey;
+  const envModel = chosen === 'nvidia' ? env.NVIDIA_MODEL : env.GROQ_MODEL;
+  const defaultModel = (envModel ?? PROVIDER_DEFAULT_MODELS[chosen]).trim() || PROVIDER_DEFAULT_MODELS[chosen];
+  return {
+    provider: chosen,
+    endpoint: PROVIDER_ENDPOINTS[chosen],
+    apiKey,
+    defaultModel,
+    hasNvidia,
+    hasGroq,
   };
 }

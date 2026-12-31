@@ -1,4 +1,4 @@
-import { isEditable, getFieldText, describeField, type EditableElement } from './detector.js';
+import { isEditable, getFieldText, describeField, resolveEditableRoot, type EditableElement } from './detector.js';
 import { replaceFieldText } from './text-replacer.js';
 import { correctTextLocal } from '../correction/local-spellcheck.js';
 import { isSafeAiReplacement } from '../correction/ai-correction.js';
@@ -25,6 +25,7 @@ let settings: ExtensionSettings = {
   sensitivity: 'balanced',
   debounceMs: 900,
   language: 'en',
+  provider: 'auto',
   model: DEFAULT_MODEL,
   excludedSites: [],
   backendUrl: DEFAULT_BACKEND_URL,
@@ -49,6 +50,10 @@ async function loadSettings(): Promise<void> {
     const stored = await chrome.storage.local.get(null);
     settings = { ...settings, ...stored };
     setDebugEnabled(settings.debugLogging !== false);
+    const ae = resolveEditableRoot(document.activeElement);
+    if (!activeField && ae && eligible(ae)) {
+      activeField = ae;
+    }
     updateButton();
   } catch {
     /* storage may be unavailable very early — keep defaults */
@@ -65,7 +70,8 @@ function siteExcluded(): boolean {
 
 function eligible(el: EditableElement | null): el is EditableElement {
   if (!el) return false;
-  if (!settings.extensionEnabled || !settings.autoCorrectEnabled) return false;
+  if (!settings.extensionEnabled) return false;
+  if (settings.correctionMode !== 'click' && !settings.autoCorrectEnabled) return false;
   if (siteExcluded()) return false;
   return isEditable(el);
 }
@@ -218,8 +224,19 @@ async function runAiPass(el: EditableElement): Promise<void> {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
-  const el = e.target as EditableElement;
+  const el = resolveEditableRoot(e.target);
   if (!eligible(el)) return;
+  // Direct shortcut: Ctrl+Enter (or Alt+Shift+C fallback) triggers correction immediately.
+  const isCtrlEnter = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key === 'Enter';
+  const isAltShiftC = e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c';
+  if (isCtrlEnter || isAltShiftC) {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    activeField = el;
+    void correctViaButton();
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   // Word-boundary correction itself runs in the `input` handler (robust even
   // when keydown is missing or throttled, e.g. virtual keyboards). Here we
@@ -231,9 +248,10 @@ function onKeyDown(e: KeyboardEvent): void {
 }
 
 function onInput(e: Event): void {
-  const el = e.target as EditableElement;
+  const el = resolveEditableRoot(e.target);
   if (!eligible(el)) return;
   if (composing) return;
+  activeField = el;
   dbg('input event', { field: describeField(el) });
   // In "Click to Correct" mode there is no automatic text replacement at
   // all — corrections happen only via the ✨ button (no API calls either).
@@ -317,7 +335,7 @@ function stopWatch(): void {
 }
 
 function onFocusIn(e: FocusEvent): void {
-  const el = e.target as EditableElement;
+  const el = resolveEditableRoot(e.target);
   if (eligible(el)) {
     activeField = el;
     dbg('field focused', { field: describeField(el) });
@@ -329,14 +347,16 @@ function onFocusOut(): void {
   // The button's mousedown is prevented, so clicking ✨ never blurs the
   // field — a real blur here means the user left the field.
   setTimeout(() => {
-    const ae = document.activeElement as EditableElement | null;
+    const ae = resolveEditableRoot(document.activeElement);
     if (ae && eligible(ae)) {
       activeField = ae;
+    } else if (activeField && activeField.isConnected && document.activeElement && activeField.contains(document.activeElement)) {
+      // Still inside the same contenteditable host (ProseMirror/Lexical re-render)
     } else {
       activeField = null;
     }
     if (!buttonBusy) updateButton();
-  }, 0);
+  }, 50);
 }
 
 let lastReposition = 0;
@@ -376,7 +396,7 @@ function applyLocalFallback(el: EditableElement, snapshot: string): { state: But
 
 function resetButtonSoon(): void {
   setTimeout(() => {
-    if (!buttonBusy) setButtonState('idle', 'Correct with AI');
+    if (!buttonBusy) setButtonState('idle', 'Correct with AI (Ctrl+Enter)');
   }, 1800);
 }
 
@@ -482,6 +502,10 @@ function onCompositionEnd(e: Event): void {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'SETTINGS_UPDATED') {
     void loadSettings();
+  } else if (msg?.type === 'TRIGGER_CORRECT') {
+    const ae = resolveEditableRoot(document.activeElement);
+    if (ae && eligible(ae)) activeField = ae;
+    void correctViaButton();
   }
 });
 
@@ -518,7 +542,19 @@ try {
   loaded: true,
   version: '1.0.0',
 };
-document.addEventListener('keydown', onKeyDown, true);
+function onCtrlEnterSuppress(e: KeyboardEvent): void {
+  const el = resolveEditableRoot(e.target);
+  if (!eligible(el)) return;
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key === 'Enter') {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+}
+
+window.addEventListener('keydown', onKeyDown, true);
+window.addEventListener('keypress', onCtrlEnterSuppress, true);
+window.addEventListener('keyup', onCtrlEnterSuppress, true);
 document.addEventListener('input', onInput, true);
 document.addEventListener('focusin', onFocusIn, true);
 document.addEventListener('focusout', onFocusOut, true);

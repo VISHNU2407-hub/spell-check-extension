@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { correctTextLocal, correctWord } from '../dist/test/local-spellcheck.mjs';
-import { isSafeAiReplacement } from '../dist/test/ai-correction.mjs';
+import { isSafeAiReplacement, detectProvider } from '../dist/test/ai-correction.mjs';
 import { isExcludedSite, countChangedWords, looksProtected } from '../dist/test/helpers.mjs';
 
 describe('local spellcheck', () => {
@@ -73,6 +73,12 @@ describe('AI safety validation', () => {
       isSafeAiReplacement('hi', 'This is a completely different long essay about nothing relevant at all yes indeed'),
       false
     );
+  });
+  it('detects provider from key prefix and respects explicit override', () => {
+    assert.equal(detectProvider('nvapi-abc123', 'auto'), 'nvidia');
+    assert.equal(detectProvider('gsk_abc123', 'auto'), 'groq');
+    assert.equal(detectProvider('nvapi-abc123', 'groq'), 'groq');
+    assert.equal(detectProvider('gsk_abc123', 'nvidia'), 'nvidia');
   });
 });
 

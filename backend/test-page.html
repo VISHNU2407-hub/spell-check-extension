@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoCorrect AI — Live Test Page</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 680px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 { font-size: 20px; margin: 0; }
+    .sub { font-size: 13px; color: #94a3b8; margin: 4px 0 0; }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #334155;
+      color: #cbd5e1;
+      white-space: nowrap;
+    }
+    .badge.ok { background: #14532d; color: #86efac; }
+    .badge.err { background: #7f1d1d; color: #fca5a5; }
+    label { display: block; font-size: 13px; color: #cbd5e1; margin: 14px 0 6px; }
+    textarea, select {
+      width: 100%;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 15px;
+      line-height: 1.5;
+      font-family: inherit;
+    }
+    textarea { min-height: 130px; resize: vertical; }
+    textarea:focus, select:focus { outline: 2px solid #38bdf8; border-color: transparent; }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary { background: #38bdf8; color: #0f172a; }
+    button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.ghost { background: #334155; color: #f8fafc; }
+    .meta {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #94a3b8;
+      min-height: 20px;
+    }
+    .meta.ok { color: #86efac; }
+    .meta.err { color: #fca5a5; }
+    .result {
+      margin-top: 14px;
+      padding: 14px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      font-size: 15px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      min-height: 48px;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header>
+      <div>
+        <h1>AutoCorrect AI — Live Spell Check Test</h1>
+        <p class="sub">Type any text with spelling mistakes, then click Correct before submitting.</p>
+      </div>
+      <span id="badge" class="badge">Checking…</span>
+    </header>
+
+    <label for="model">Model</label>
+    <select id="model">
+      <option value="nvidia/nemotron-3-ultra-550b-a55b">nvidia/nemotron-3-ultra-550b-a55b (recommended — fast &amp; accurate)</option>
+      <option value="nvidia/nemotron-3.5-lightning-30b-a3b">nvidia/nemotron-3.5-lightning-30b-a3b</option>
+      <option value="qwen/qwen4-35b-a3b">qwen/qwen4-35b-a3b</option>
+    </select>
+
+    <label for="inputText">Type your message</label>
+    <textarea id="inputText" placeholder="e.g. i wnat to lern python and crct all the speling mistakes befor enter">i wnat to lern python and crct all the speling mistakes befor enter</textarea>
+
+    <div class="row">
+      <button id="correctBtn" class="primary">✨ Correct Spelling</button>
+      <button id="applyBtn" class="ghost" disabled>Replace in Box</button>
+      <button id="clearBtn" class="ghost">Clear</button>
+    </div>
+
+    <div id="status" class="meta"></div>
+
+    <label for="output">Corrected output</label>
+    <div id="output" class="result"></div>
+  </main>
+
+  <script>
+    const badge = document.getElementById('badge');
+    const modelSel = document.getElementById('model');
+    const inputText = document.getElementById('inputText');
+    const correctBtn = document.getElementById('correctBtn');
+    const applyBtn = document.getElementById('applyBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const statusEl = document.getElementById('status');
+    const outputEl = document.getElementById('output');
+    let lastCorrected = '';
+
+    async function checkHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        if (data.ok && data.hasKey) {
+          badge.textContent = (data.provider || 'AI').toUpperCase() + ' Connected';
+          badge.className = 'badge ok';
+        } else {
+          badge.textContent = 'No API Key';
+          badge.className = 'badge err';
+        }
+      } catch {
+        badge.textContent = 'Server Offline';
+        badge.className = 'badge err';
+      }
+    }
+
+    async function runCorrect() {
+      const text = inputText.value.trim();
+      if (!text) return;
+      correctBtn.disabled = true;
+      applyBtn.disabled = true;
+      statusEl.textContent = 'Correcting via NVIDIA API…';
+      statusEl.className = 'meta';
+      outputEl.textContent = '';
+      const t0 = performance.now();
+      try {
+        const res = await fetch('/api/correct', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, model: modelSel.value, provider: 'nvidia' }),
+        });
+        const data = await res.json();
+        const ms = Math.round(performance.now() - t0);
+        if (res.ok && data.ok) {
+          lastCorrected = data.corrected;
+          outputEl.textContent = lastCorrected;
+          applyBtn.disabled = false;
+          statusEl.textContent = `Corrected in ${ms} ms via ${data.provider || 'nvidia'}.`;
+          statusEl.className = 'meta ok';
+        } else {
+          statusEl.textContent = 'Error: ' + (data.error || res.status);
+          statusEl.className = 'meta err';
+        }
+      } catch (err) {
+        statusEl.textContent = 'Request failed: ' + err.message;
+        statusEl.className = 'meta err';
+      } finally {
+        correctBtn.disabled = false;
+      }
+    }
+
+    correctBtn.addEventListener('click', runCorrect);
+    applyBtn.addEventListener('click', () => {
+      if (lastCorrected) inputText.value = lastCorrected;
+    });
+    clearBtn.addEventListener('click', () => {
+      inputText.value = '';
+      outputEl.textContent = '';
+      statusEl.textContent = '';
+      lastCorrected = '';
+      applyBtn.disabled = true;
+      inputText.focus();
+    });
+    inputText.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.key === 'Enter') runCorrect();
+    });
+
+    checkHealth();
+  </script>
+</body>
+</html>

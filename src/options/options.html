@@ -19,7 +19,7 @@
     <section class="card warn" id="privacyCard">
       <h2>Privacy notice</h2>
       <p>Enabling <strong>AI correction</strong> sends <em>eligible typed text only</em> (never passwords, payment fields, or full pages) to
-      <code>https://api.groq.com</code> for correction. Keys are stored in <code>chrome.storage.local</code> on your device —
+      <code>https://integrate.api.nvidia.com</code> or <code>https://api.groq.com</code> (based on your provider/key) for correction. Keys are stored in <code>chrome.storage.local</code> on your device —
       client-side keys cannot be fully protected. For publicly distributed builds, use a secure backend proxy instead of a shared key.</p>
     </section>
 
@@ -28,7 +28,7 @@
       <label class="row"><span>Extension enabled</span><input type="checkbox" id="extensionEnabled" /></label>
       <label class="row"><span>Auto-correction</span><input type="checkbox" id="autoCorrectEnabled" /></label>
       <label class="row"><span>Offline (local) correction</span><input type="checkbox" id="offlineEnabled" /></label>
-      <label class="row"><span>AI correction (sends text to Groq)</span><input type="checkbox" id="aiEnabled" /></label>
+      <label class="row"><span>AI correction (NVIDIA / Groq)</span><input type="checkbox" id="aiEnabled" /></label>
       <label class="row"><span>Show ✨ AI correction button</span><input type="checkbox" id="showAiButton" /></label>
       <label class="row"><span>Debug logging (metadata only, never text)</span><input type="checkbox" id="debugLogging" /></label>
     </section>
@@ -45,13 +45,20 @@
     </section>
 
     <section class="card">
-      <h2>Groq AI</h2>
+      <h2>AI Provider (Bring Your Own Key)</h2>
       <p id="proxyStatus" class="status"></p>
-      <label class="field">Local proxy URL (key stays in backend .env)
+      <label class="field">Provider
+        <select id="provider">
+          <option value="auto">Auto-detect (by key or proxy)</option>
+          <option value="nvidia">NVIDIA (integrate.api.nvidia.com)</option>
+          <option value="groq">Groq (api.groq.com)</option>
+        </select>
+      </label>
+      <label class="field">Local proxy URL (optional — keys stay in backend .env)
         <input type="text" id="backendUrl" placeholder="http://127.0.0.1:8787" spellcheck="false" />
       </label>
-      <label class="field">API key
-        <input type="password" id="apiKey" placeholder="gsk_..." autocomplete="off" spellcheck="false" />
+      <label class="field">Your API key
+        <input type="password" id="apiKey" placeholder="nvapi-... or gsk_..." autocomplete="off" spellcheck="false" />
       </label>
       <div class="btnrow">
         <button id="saveKey" class="primary">Save key</button>
